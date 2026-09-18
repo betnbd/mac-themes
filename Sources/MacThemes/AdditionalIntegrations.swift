@@ -302,8 +302,13 @@ final class AdditionalIntegrations {
                     guard value == field.applied || value == field.original || value == field.previous else { throw ThemeError.message("\(url.lastPathComponent): \(field.path.joined(separator: ".")) changed outside Mac Themes. Backup retained.") }
                     current = try backup.format == "json" ? PaletteJSON.setting(current, path: field.path, raw: field.original) : PaletteScalar.setting(current, path: field.path, raw: field.original)
                 }
-                // Preserve every unrelated byte, including meaningful whitespace inside strings.
-                try ManagedConfig.write(current, to: url)
+                // Remove a btop config created solely for its theme selection.
+                if app == .btop, backup.original == nil, current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if files.fileExists(atPath: url.path) { try files.removeItem(at: url) }
+                } else {
+                    // Preserve unrelated bytes, including whitespace inside strings.
+                    try ManagedConfig.write(current, to: url)
+                }
             }
             state.apps[app.rawValue]?.removeAll { $0.path == backup.path }; try save()
         }
@@ -336,7 +341,7 @@ final class AdditionalIntegrations {
         case .alacritty: return "Applied · watched Alacritty config"
         case .vscode, .vscodeInsiders, .vscodium, .cursor: return "Applied · watched editor settings"
         case .obsidian: return "Applied · watched CSS snippet"
-        case .neovim: return "Saved · existing Neovim sessions retain colors until their next colorscheme command"
+        case .neovim: return "Saved · restart Neovim if its previous colors have not returned"
         case .opencode: processName = "opencode"; signal = SIGUSR2
         }
         do {

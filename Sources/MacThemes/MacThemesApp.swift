@@ -37,7 +37,7 @@ struct LauncherMenu: View {
     @Environment(\.openWindow) private var openWindow
     @StateObject private var disclosure = LauncherDisclosure()
     private var accent: Color { Color(hex: store.selected.accent) }
-    private let applications: [Integration] = [.ghostty, .obsidian, .brave, .chatgpt]
+    private let applications: [Integration] = [.ghostty, .neovim, .btop, .obsidian, .brave, .chatgpt]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -275,6 +275,8 @@ struct LauncherMenu: View {
         if !status.isEmpty && status != app.detail && !status.hasPrefix("Copy theme") && !status.hasPrefix("No changes") { return "Needs attention" }
         switch app {
         case .ghostty: return "Palette + reload"
+        case .neovim: return "Editor palette"
+        case .btop: return "Monitor palette"
         case .obsidian: return "Live CSS snippet"
         case .brave: return "Browser colors"
         case .chatgpt: return "Automatic theme"

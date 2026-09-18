@@ -15,33 +15,6 @@ extension AdditionalIntegrations {
               let match = themes.compactMap({ $0["id"] as? String }).first(where: { $0 == target || $0 == "Default " + target }) else { return target }
         return match
     }
-    func change(_ url: URL, app: AdditionalIntegration, format: String, values: [([String], String)]) throws {
-        let url = url.resolvingSymlinksInPath(), old = try read(url, fallback: format == "json" ? "{}\n" : "")
-        var backups = state.apps[app.rawValue] ?? []
-        var backup = backups.first(where: { $0.path == url.path }) ?? PaletteFileBackup(path: url.path, format: format, original: files.fileExists(atPath: url.path) ? old : nil)
-        var updated = old
-        for (path, value) in values {
-            let current = try format == "json" ? PaletteJSON.raw(updated, path: path) : PaletteScalar.raw(updated, path: path)
-            if let index = backup.fields.firstIndex(where: { $0.path == path }) {
-                guard current == backup.fields[index].applied || current == backup.fields[index].original || current == backup.fields[index].previous else { throw ThemeError.message("\(url.lastPathComponent): \(path.joined(separator: ".")) changed outside Mac Themes. Restore/review it first.") }
-                backup.fields[index].previous = current
-                backup.fields[index].applied = value
-            } else { backup.fields.append(PaletteFieldBackup(path: path, original: current, applied: value, previous: current)) }
-            updated = try format == "json" ? PaletteJSON.setting(updated, path: path, raw: value) : PaletteScalar.setting(updated, path: path, raw: value)
-        }
-        backups.removeAll { $0.path == url.path }; backups.append(backup); state.apps[app.rawValue] = backups
-        try save(); try ManagedConfig.write(updated, to: url)
-    }
-    func generated(_ url: URL, app: AdditionalIntegration, content: String) throws {
-        let url = url.resolvingSymlinksInPath(), current = try fileReader.text(at: url)
-        var backups = state.apps[app.rawValue] ?? []
-        var backup = backups.first(where: { $0.path == url.path }) ?? PaletteFileBackup(path: url.path, format: "file", original: current)
-        if let applied = backup.applied, current != applied && current != backup.original && current != backup.previous { throw ThemeError.message("\(url.lastPathComponent) changed outside Mac Themes. Backup retained.") }
-        backup.previous = current
-        backup.applied = content
-        backups.removeAll { $0.path == url.path }; backups.append(backup); state.apps[app.rawValue] = backups
-        try save(); try ManagedConfig.write(content, to: url)
-    }
     func apply(_ theme: Theme, to app: AdditionalIntegration) throws -> String {
         let colors = theme.palette + [theme.background, theme.foreground, theme.accent, theme.cursor, theme.selection]
         guard theme.palette.count == 16, colors.allSatisfy({ $0.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil }) else { throw ThemeError.message("A complete palette of 16 hexadecimal RGB colors is required.") }
@@ -70,23 +43,13 @@ extension AdditionalIntegrations {
             try changeKitty(url, source: source, include: include)
             return refresh(app)
         case .obsidian: return try applyObsidian(theme)
-        case .btop:
-            let url = try location("btop", fallback: xdg.appendingPathComponent("btop/btop.conf"))
-            let themeURL = url.deletingLastPathComponent().appendingPathComponent("themes/mac-themes.theme")
-            guard themeURL.path.rangeOfCharacter(from: CharacterSet(charactersIn: "\"\n\r")) == nil else { throw ThemeError.message("btop's theme path contains an unsupported quote or newline.") }
-            try generated(themeURL, app: app, content: AdditionalPalette.btop(theme))
-            try change(url, app: app, format: "scalar", values: [(["color_theme"], " \"\(themeURL.path)\"")])
-            return refresh(app)
+        case .btop: return try applyTUI(theme, to: app)
         case .helix:
             let url = try location("helix", fallback: xdg.appendingPathComponent("helix/config.toml"))
             try generated(url.deletingLastPathComponent().appendingPathComponent("themes/mac-themes.toml"), app: app, content: AdditionalPalette.helix(theme))
             try change(url, app: app, format: "scalar", values: [(["theme"], " \"mac-themes\"")])
             return refresh(app)
-        case .neovim:
-            let folder = try location("neovim", fallback: xdg.appendingPathComponent("nvim"))
-            let plugin = folder.appendingPathComponent("plugin/mac-themes.lua")
-            try generated(plugin, app: app, content: AdditionalPalette.neovim(theme))
-            return refreshNeovim(plugin)
+        case .neovim: return try applyTUI(theme, to: app)
         case .opencode:
             let folder = try location("opencode", fallback: xdg.appendingPathComponent("opencode"))
             try generated(folder.appendingPathComponent("themes/mac-themes.json"), app: app, content: try AdditionalPalette.openCode(theme))
@@ -134,34 +97,6 @@ extension AdditionalIntegrations {
         }
         return waiting == 0 ? "Applied · watched snippet in \(vaults.count) vault(s)" : "Saved · Appearance → CSS snippets → Reload snippets if needed, then enable mac-themes in \(waiting) vault(s); or enable Obsidian CLI"
     }
-    func refreshNeovim(_ plugin: URL) -> String {
-        guard live, let nvim = executable("nvim") else { return "Saved · palette loads when Neovim starts" }
-        var sockets: [URL] = []
-        if let socket = ProcessInfo.processInfo.environment["NVIM"], socket.hasPrefix("/") { sockets.append(URL(fileURLWithPath: socket)) }
-        let temp = FileManager.default.temporaryDirectory
-        if let entries = try? files.contentsOfDirectory(at: temp, includingPropertiesForKeys: nil) {
-            for folder in entries where folder.lastPathComponent.hasPrefix("nvim.") {
-                if let e = files.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-                    for case let path as URL in e {
-                        if sockets.count >= 100 { break }
-                        if (try? files.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType) == .typeSocket { sockets.append(path) }
-                    }
-                }
-            }
-        }
-        let lua = "dofile(" + (try! PaletteJSON.literal(plugin.path)) + ")"
-        let expression = "luaeval('" + lua.replacingOccurrences(of: "'", with: "''") + "')"
-        let ownedSockets = sockets.filter { ((try? files.attributesOfItem(atPath: $0.path)[.ownerAccountID]) as? NSNumber)?.uint32Value == getuid() }
-        let accepted = Set(ownedSockets).filter { (try? run(nvim, ["--server", $0.path, "--remote-expr", expression])) != nil }.count
-        return accepted > 0 ? "Applied · \(accepted) Neovim server(s); palette watches future changes" : "Saved · source plugin/mac-themes.lua once in existing Neovim sessions; future starts follow automatically"
-    }
-    func location(_ key: String, fallback: URL) throws -> URL {
-        guard let data = try fileReader.data(at: configuredLocations) else { return fallback }
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard let path = object?[key] as? String else { return fallback }
-        guard path.hasPrefix("/") else { throw ThemeError.message("Integration location \(key) must be an absolute path.") }
-        return URL(fileURLWithPath: path)
-    }
     func obsidianVaults() throws -> [URL] {
         if let data = try fileReader.data(at: configuredLocations),
            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -177,7 +112,7 @@ extension AdditionalIntegrations {
     }
 }
 
-enum AdditionalPalette {
+extension AdditionalPalette {
     static func editorColors(_ t: Theme) -> [String: String] {
         var colors: [String: String] = [:]
         for key in ["editor.background", "sideBar.background", "activityBar.background", "panel.background", "titleBar.activeBackground", "titleBar.inactiveBackground", "statusBar.background", "statusBar.noFolderBackground", "tab.activeBackground", "terminal.background", "input.background", "dropdown.background", "editorWidget.background", "menu.background", "notificationCenterHeader.background", "notifications.background", "quickInput.background"] { colors[key] = t.background }
@@ -213,56 +148,9 @@ enum AdditionalPalette {
         let colors = variables.merging(controls) { _, new in new }
         return "/* Generated by Mac Themes; no scripts or remote assets. */\nbody.theme-dark, body.theme-light {\n  color-scheme: \(t.isLight ? "light" : "dark");\n" + colors.sorted(by: { $0.key < $1.key }).map { "  --\($0.key): \($0.value);" }.joined(separator: "\n") + "\n}\n"
     }
-    static func btop(_ t: Theme) -> String {
-        var values = ["main_bg": t.background, "main_fg": t.foreground, "title": t.foreground, "hi_fg": t.accent, "selected_bg": t.selection, "selected_fg": t.foreground, "inactive_fg": t.palette[8], "graph_text": t.foreground, "meter_bg": t.palette[8], "proc_misc": t.palette[6], "cpu_box": t.accent, "mem_box": t.palette[2], "net_box": t.palette[5], "proc_box": t.palette[4], "div_line": t.palette[8]]
-        for name in ["temp", "cpu", "free", "cached", "available", "used", "download", "upload", "process"] { values[name + "_start"] = t.palette[2]; values[name + "_mid"] = t.palette[3]; values[name + "_end"] = t.palette[1] }
-        return "# Generated by Mac Themes\n" + values.sorted(by: { $0.key < $1.key }).map { "theme[\($0.key)] = \"\($0.value)\"" }.joined(separator: "\n") + "\n"
-    }
     static func helix(_ t: Theme) -> String {
         let scopes = ["keyword": t.palette[5], "function": t.palette[4], "type": t.palette[3], "constant": t.palette[3], "string": t.palette[2], "comment": t.palette[8], "variable": t.foreground, "operator": t.palette[6], "punctuation": t.palette[8], "diff.plus": t.palette[2], "diff.minus": t.palette[1], "diff.delta": t.palette[4], "ui.text": t.foreground, "ui.linenr": t.palette[8], "ui.linenr.selected": t.foreground, "error": t.palette[1], "warning": t.palette[3], "info": t.palette[4], "hint": t.palette[6]]
         return "# Generated by Mac Themes\n" + scopes.sorted(by: { $0.key < $1.key }).map { "\"\($0.key)\" = \"\($0.value)\"" }.joined(separator: "\n") + "\n\"ui.background\" = { fg = \"\(t.foreground)\", bg = \"\(t.background)\" }\n\"ui.selection\" = { bg = \"\(t.selection)\" }\n\"ui.cursor\" = { fg = \"\(t.background)\", bg = \"\(t.cursor)\" }\n\"ui.statusline\" = { fg = \"\(t.background)\", bg = \"\(t.accent)\" }\n\"ui.popup\" = { fg = \"\(t.foreground)\", bg = \"\(t.background)\" }\n\"ui.menu\" = { fg = \"\(t.foreground)\", bg = \"\(t.background)\" }\n\"ui.menu.selected\" = { fg = \"\(t.foreground)\", bg = \"\(t.selection)\" }\n"
-    }
-    static func neovim(_ t: Theme) -> String {
-        let groups = ["Normal": (t.foreground, t.background), "NormalFloat": (t.foreground, t.background), "Comment": (t.palette[8], "NONE"), "String": (t.palette[2], "NONE"), "Number": (t.palette[3], "NONE"), "Constant": (t.palette[3], "NONE"), "Statement": (t.palette[5], "NONE"), "Identifier": (t.palette[4], "NONE"), "Function": (t.palette[4], "NONE"), "Type": (t.palette[3], "NONE"), "Special": (t.palette[6], "NONE"), "LineNr": (t.palette[8], "NONE"), "CursorLineNr": (t.accent, "NONE"), "Visual": (t.foreground, t.selection), "Cursor": (t.background, t.cursor), "StatusLine": (t.background, t.accent), "Pmenu": (t.foreground, t.background), "PmenuSel": (t.foreground, t.selection), "DiagnosticError": (t.palette[1], "NONE"), "DiagnosticWarn": (t.palette[3], "NONE"), "DiagnosticInfo": (t.palette[4], "NONE"), "DiagnosticHint": (t.palette[6], "NONE")]
-        let lines = groups.sorted(by: { $0.key < $1.key }).map { "vim.api.nvim_set_hl(0, '\($0.key)', {fg='\($0.value.0)', bg='\($0.value.1)'})" }
-        return """
-        -- Generated by Mac Themes. Only color literals are imported from external themes.
-        local path = debug.getinfo(1, 'S').source:sub(2)
-        if not _G.mac_themes_original then
-          local old = { name = vim.g.colors_name, background = vim.o.background, truecolor = vim.o.termguicolors, terminal = {}, highlights = {} }
-          for i = 0, 15 do old.terminal[i] = vim.g['terminal_color_' .. i] end
-          for _, name in ipairs({\(groups.keys.sorted().map { "'\($0)'" }.joined(separator: ","))}) do
-            old.highlights[name] = vim.api.nvim_get_hl(0, { name = name })
-          end
-          _G.mac_themes_original = old
-        end
-        vim.o.termguicolors = true
-        vim.o.background = '\(t.isLight ? "light" : "dark")'
-        vim.g.colors_name = 'mac-themes'
-        \(lines.joined(separator: "\n"))
-        \(t.palette.enumerated().map { "vim.g.terminal_color_\($0.offset) = '\($0.element)'" }.joined(separator: "\n"))
-        if not _G.mac_themes_watcher then
-          local uv = vim.uv or vim.loop
-          local watcher = uv.new_fs_event()
-          _G.mac_themes_watcher = watcher
-          watcher:start(vim.fn.fnamemodify(path, ':h'), {}, vim.schedule_wrap(function(_, filename)
-            if filename ~= vim.fn.fnamemodify(path, ':t') then return end
-            if vim.fn.filereadable(path) == 1 then pcall(dofile, path)
-            else
-              watcher:stop(); watcher:close(); _G.mac_themes_watcher = nil
-              local old = _G.mac_themes_original
-              if old and vim.g.colors_name == 'mac-themes' then
-                vim.o.background = old.background
-                vim.o.termguicolors = old.truecolor
-                for name, value in pairs(old.highlights) do vim.api.nvim_set_hl(0, name, value) end
-                for i = 0, 15 do vim.g['terminal_color_' .. i] = old.terminal[i] end
-                vim.g.colors_name = old.name
-              end
-              _G.mac_themes_original = nil
-            end
-          end))
-        end
-        """ + "\n"
     }
     static func openCode(_ t: Theme) throws -> String {
         let values: [String: String] = ["primary": t.accent, "secondary": t.palette[5], "accent": t.palette[6], "error": t.palette[1], "warning": t.palette[3], "success": t.palette[2], "info": t.palette[4], "text": t.foreground, "textMuted": t.palette[8], "background": t.background, "backgroundPanel": t.background, "backgroundElement": t.selection, "border": t.palette[8], "borderActive": t.accent, "borderSubtle": t.palette[8], "diffAdded": t.palette[2], "diffRemoved": t.palette[1], "diffContext": t.palette[8], "diffHunkHeader": t.palette[4], "diffHighlightAdded": t.palette[2], "diffHighlightRemoved": t.palette[1], "diffAddedBg": t.background, "diffRemovedBg": t.background, "diffContextBg": t.background, "diffLineNumber": t.palette[8], "diffAddedLineNumberBg": t.background, "diffRemovedLineNumberBg": t.background, "markdownText": t.foreground, "markdownHeading": t.accent, "markdownLink": t.palette[4], "markdownLinkText": t.palette[6], "markdownCode": t.palette[2], "markdownBlockQuote": t.palette[8], "markdownEmph": t.palette[3], "markdownStrong": t.palette[3], "markdownHorizontalRule": t.palette[8], "markdownListItem": t.accent, "markdownListEnumeration": t.palette[6], "markdownImage": t.palette[4], "markdownImageText": t.palette[6], "markdownCodeBlock": t.foreground, "syntaxComment": t.palette[8], "syntaxKeyword": t.palette[5], "syntaxFunction": t.palette[4], "syntaxVariable": t.foreground, "syntaxString": t.palette[2], "syntaxNumber": t.palette[3], "syntaxType": t.palette[3], "syntaxOperator": t.palette[6], "syntaxPunctuation": t.palette[8]]

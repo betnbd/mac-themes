@@ -159,7 +159,8 @@ import ThemeCore
     vim.api.nvim_set_hl(0, 'Normal', {fg=0x123456, bg=0x234567})
     vim.g.terminal_color_0 = '#345678'
     for i, source in ipairs(paths) do
-      vim.fn.writefile(vim.fn.readfile(source), plugin)
+      vim.fn.writefile(vim.fn.readfile(source), plugin .. ".next")
+      assert((vim.uv or vim.loop).fs_rename(plugin .. ".next", plugin))
       if i == 1 then dofile(plugin) end
       assert(vim.wait(2000, function()
         return vim.api.nvim_get_hl(0, {name='Normal'}).bg == backgrounds[i]
@@ -168,6 +169,11 @@ import ThemeCore
       assert(normal.fg == foregrounds[i], 'wrong foreground for ' .. i)
       assert(vim.o.background == modes[i], 'wrong light/dark mode for ' .. i)
       assert(vim.g.colors_name == 'mac-themes', 'wrong active colorscheme')
+      -- Simulate a late-loading LazyVim colorscheme and verify our palette wins.
+      vim.cmd('colorscheme habamax')
+      assert(vim.g.colors_name == 'mac-themes', 'late colorscheme overrode the palette')
+      assert(vim.api.nvim_get_hl(0, {name='Normal'}).bg == backgrounds[i])
+      assert(vim.api.nvim_get_hl(0, {name='@keyword'}).fg ~= nil, 'missing syntax colors')
     end
     vim.fn.delete(plugin)
     assert(vim.wait(2000, function() return _G.mac_themes_watcher == nil end, 10), 'watcher did not restore after removal')
@@ -176,7 +182,7 @@ import ThemeCore
     assert(vim.o.termguicolors == false, 'original truecolor option not restored')
     assert(vim.g.terminal_color_0 == '#345678', 'original ANSI color not restored')
     assert(vim.g.colors_name == nil, 'original colorscheme name not restored')
-    print('All six palettes loaded, hot reloaded, and restored in isolated Neovim')
+    print('All palettes loaded, hot reloaded, and restored in isolated Neovim')
     vim.cmd('qa!')
     """
     let runner = fixture.appendingPathComponent("verify.lua")
@@ -336,4 +342,86 @@ import ThemeCore
     #expect(!AdditionalIntegrations.catchesReloadSignal(SIGKILL, pid: getpid()))
     #expect(!AdditionalIntegrations.catchesReloadSignal(SIGUSR2, pid: -1))
     #expect(!AdditionalIntegrations.catchesReloadSignal(0, pid: getpid()))
+}
+
+@MainActor @Test func tuiApplyPreservesSymlinkedConfigurationAndConflicts() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let root = home.appendingPathComponent("state")
+    let actual = home.appendingPathComponent("dotfiles/nvim")
+    let link = home.appendingPathComponent(".config/nvim")
+    let initFile = actual.appendingPathComponent("init.lua")
+    try ManagedConfig.write("-- keep LazyVim and plugins\n", to: initFile)
+    try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: link, withDestinationURL: actual)
+    let config = home.appendingPathComponent(".config/btop/btop.conf")
+    let original = "# keep this\ncolor_theme = \"Default\"\nupdate_ms = 1700\n"
+    try ManagedConfig.write(original, to: config)
+    let service = try AdditionalIntegrations(root: root, home: home, live: false)
+    for theme in Theme.all {
+        _ = try service.applyTUI(theme, to: .neovim)
+        _ = try service.applyTUI(theme, to: .btop)
+    }
+    #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == actual.path)
+    #expect(try String(contentsOf: initFile, encoding: .utf8) == "-- keep LazyVim and plugins\n")
+    let palette = config.deletingLastPathComponent().appendingPathComponent("themes/mac-themes.theme")
+    let before = try Data(contentsOf: palette)
+    try ManagedConfig.write(original.replacingOccurrences(of: "Default", with: "TTY"), to: config)
+    #expect(throws: (any Error).self) { try service.applyTUI(Theme.all[0], to: .btop) }
+    #expect(try Data(contentsOf: palette) == before)
+    #expect(throws: (any Error).self) { try service.restore(.btop) }
+    #expect(service.hasBackups)
+    // Return the managed field to its original value to complete restoration.
+    try ManagedConfig.write(original, to: config)
+    _ = try service.restore(.btop)
+    _ = try service.restore(.neovim)
+    #expect(try String(contentsOf: config, encoding: .utf8) == original)
+    #expect(!fm.fileExists(atPath: palette.path))
+    #expect(!fm.fileExists(atPath: actual.appendingPathComponent("plugin/mac-themes.lua").path))
+    #expect(!service.hasBackups)
+}
+
+@MainActor @Test func neovimRemoteReloadTargetsOnlyTheMatchingConfiguration() throws {
+    let fm = FileManager.default
+    let nvim = URL(fileURLWithPath: "/opt/homebrew/bin/nvim")
+    guard fm.isExecutableFile(atPath: nvim.path) else { return }
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: home) }
+    // A short path stays below macOS's Unix socket length limit.
+    let socket = URL(fileURLWithPath: "/tmp/mt-\(UUID().uuidString.prefix(12)).sock")
+    defer { try? fm.removeItem(at: socket) }
+    let process = Process()
+    process.executableURL = nvim
+    process.arguments = ["--headless", "-u", "NONE", "-i", "NONE", "--listen", socket.path]
+    var environment = ProcessInfo.processInfo.environment
+    environment["HOME"] = home.path
+    environment["XDG_CONFIG_HOME"] = home.appendingPathComponent(".config").path
+    environment["XDG_STATE_HOME"] = home.appendingPathComponent("state").path
+    environment["NVIM_APPNAME"] = "nvim"
+    environment.removeValue(forKey: "NVIM")
+    environment.removeValue(forKey: "NVIM_LISTEN_ADDRESS")
+    process.environment = environment
+    process.standardInput = Pipe()
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
+    let deadline = Date().addingTimeInterval(3)
+    while !fm.fileExists(atPath: socket.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    #expect(fm.fileExists(atPath: socket.path))
+    let writer = try AdditionalIntegrations(root: home.appendingPathComponent("journal"), home: home, live: false)
+    _ = try writer.applyTUI(Theme.all[0], to: .neovim)
+    let plugin = home.appendingPathComponent(".config/nvim/plugin/mac-themes.lua")
+    let live = try AdditionalIntegrations(root: home.appendingPathComponent("journal"), home: home, live: true)
+    let configPath = try live.run(nvim, ["--server", socket.path, "--remote-expr", "luaeval(\"(vim.uv or vim.loop).fs_realpath(vim.fn.stdpath('config'))\")"])
+    #expect(URL(fileURLWithPath: configPath).resolvingSymlinksInPath().path == plugin.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path)
+    let status = live.refreshNeovim(plugin, serverURLs: [socket])
+    #expect(status.hasPrefix("Applied"), Comment(rawValue: status))
+    let result = try live.run(nvim, ["--server", socket.path, "--remote-expr", "g:colors_name"])
+    #expect(result.trimmingCharacters(in: .whitespacesAndNewlines) == "mac-themes")
+    let other = home.appendingPathComponent(".config/other/plugin/mac-themes.lua")
+    try ManagedConfig.write("error('must not load a different config')", to: other)
+    #expect(live.refreshNeovim(other, serverURLs: [socket]).hasPrefix("Saved"))
 }

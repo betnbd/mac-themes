@@ -6,7 +6,7 @@ import ThemeCore
 
 @MainActor
 final class ThemeStore: ObservableObject {
-    static let focusedIntegrations: [Integration] = [.ghostty, .obsidian, .brave, .chatgpt, .wallpaper, .macos]
+    static let focusedIntegrations: [Integration] = [.ghostty, .neovim, .btop, .obsidian, .brave, .chatgpt, .wallpaper, .macos]
     @Published var selected: Theme = Theme.all[0]
     @Published private var fontSelections: [String: String] = [:]
     var selectedFontID: String { fontSelections[selected.id] ?? "" }

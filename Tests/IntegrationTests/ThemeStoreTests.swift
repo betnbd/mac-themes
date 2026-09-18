@@ -33,12 +33,12 @@ import ThemeCore
     #expect(!FileManager.default.fileExists(atPath: root.path))
 }
 
-@Test @MainActor func focusedReleaseStartsWithTokyoAndOnlyFourApplications() {
+@Test @MainActor func focusedReleaseStartsWithTokyoAndSixApplications() {
     let store = ThemeStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     #expect(store.themes.map(\.id) == ["tokyo-night", "gruvbox", "osaka-jade", "hackerman", "catppuccin", "solitude", "everforest"])
     #expect(store.selected.id == "tokyo-night")
     #expect(!store.selected.isLight)
-    #expect(Set(ThemeStore.focusedIntegrations) == [.ghostty, .obsidian, .brave, .chatgpt, .wallpaper, .macos])
+    #expect(Set(ThemeStore.focusedIntegrations) == [.ghostty, .neovim, .btop, .obsidian, .brave, .chatgpt, .wallpaper, .macos])
     store.toggle(.terminal, enabled: true)
     #expect(!store.enabled.contains(.terminal))
 }
@@ -53,7 +53,7 @@ import ThemeCore
     let original = Data(#"{"apps":{"btop":[{"path":"/tmp/example","format":"file","original":"original","applied":"theme","fields":[]}]}}"#.utf8)
     try original.write(to: root.appendingPathComponent("additional-state.json"))
     let store = ThemeStore(demo: false, root: root, defaults: defaults)
-    #expect(store.enabled == [.ghostty, .obsidian])
+    #expect(store.enabled == [.ghostty, .obsidian, .neovim, .btop])
     #expect(store.previewOnly)
     #expect(store.hasBackups)
     #expect(try Data(contentsOf: root.appendingPathComponent("additional-state.json")) == original)

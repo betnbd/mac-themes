@@ -172,6 +172,9 @@ final class Integrations {
     func isAvailable(_ app: Integration) -> Bool {
         if app == .macos || app == .wallpaper { return true }
         if app == .obsidian { return obsidian.isAvailable }
+        if app == .neovim || app == .btop {
+            return (try? AdditionalIntegrations(root: root).tuiAvailable(AdditionalIntegration(rawValue: app.rawValue)!)) ?? false
+        }
         guard ThemeStore.focusedIntegrations.contains(app) else { return false }
         return appURL(app) != nil
     }
@@ -182,6 +185,9 @@ final class Integrations {
         switch app {
         case .macos: return .applied(try desktop.applyAppearance(theme))
         case .wallpaper: return .pending("Choose a background from the menu")
+        case .neovim, .btop:
+            let message = try AdditionalIntegrations(root: root).applyTUI(theme, to: AdditionalIntegration(rawValue: app.rawValue)!)
+            return message.hasPrefix("Applied") ? .applied(message) : .pending(message)
         case .ghostty: return try applyGhostty(theme)
         case .brave: return .pending(try applyBrave(theme))
         case .chatgpt:
