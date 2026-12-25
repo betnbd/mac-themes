@@ -32,12 +32,14 @@ Images under `backgrounds/` or `wallpapers/` are included recursively, in natura
 
 - `installedThemes()` to read the library.
 - `importTheme(_ input:)` to download or replace one import.
-- `update(_ theme:)` to fetch that import's current branch/revision again.
+- `update(_ theme:)` to check the current GitHub revision and download changes.
 - `selectWallpaper(_ relativePath: String?, themeID:)` to persist a background choice; `nil` means no selected background.
 
 Each `ImportedTheme` stores its `Theme`, source URL, pinned Git commit, import time, wallpapers, selected wallpaper and immutable version directory. `wallpaperURL(_:in:)` and `selectedWallpaperURL(in:)` resolve the local images.
 
-Downloads go to a staging directory. Only after every file succeeds does an atomic manifest write expose the new version. Failure or cancellation leaves the old manifest and version available. The selected wallpaper survives an update when its relative filename remains present; otherwise the first available wallpaper is selected. A deliberate `nil` selection remains `nil`. Earlier version folders remain so a desktop currently displaying an old image keeps a valid file path. There is no automatic repository polling or library deletion.
+An update first checks the Git commit. If it matches the installed revision and the local palette and all listed images exist as nonempty files, the check ends after that one request. The manifest, wallpaper selection, import time and version directory stay unchanged. This check skips file contents. To replace damaged files or refresh the license, import the same URL again.
+
+Downloads go to a staging directory. Only after every file succeeds does an atomic manifest write expose the new version. Failure or cancellation leaves the old manifest and version available. The selected wallpaper survives an update when its relative filename remains present. If the file disappears, the first available wallpaper is selected. A deliberate `nil` selection remains `nil`. Earlier version folders remain so a desktop currently displaying an old image keeps a valid file path. There is no automatic repository polling or library deletion.
 
 GitHub's unauthenticated API rate limit applies. Import errors name unavailable repositories, rate limits and unsupported content. The importer does not request credentials.
 

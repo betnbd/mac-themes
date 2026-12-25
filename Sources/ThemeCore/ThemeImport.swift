@@ -213,6 +213,7 @@ public enum ThemePaletteConverter {
 
 public actor ThemeLibrary {
     public let directory: URL
+    private static let paletteNames = ["colors.toml", "alacritty.toml", "ghostty.conf"]
     private var activeImports = Set<String>()
     // Injectable transport keeps parser/download/atomic-update tests independent of GitHub.
     typealias Fetch = @Sendable (URL, Int) async throws -> Data
@@ -232,7 +233,7 @@ public actor ThemeLibrary {
     public func importTheme(_ input: String) async throws -> ImportedTheme { try await install(ThemeImportSource.parse(input)) }
     public func update(_ theme: ImportedTheme) async throws -> ImportedTheme {
         guard theme.id == theme.source.id, try read(theme.id) != nil else { throw ThemeError.message("That imported theme is no longer in the library.") }
-        return try await install(theme.source)
+        return try await install(theme.source, reuseUnchanged: true)
     }
     public func selectWallpaper(_ relativePath: String?, themeID: String) throws -> ImportedTheme {
         guard var theme = try read(themeID) else { throw ThemeError.message("That imported theme is no longer in the library.") }
@@ -241,13 +242,19 @@ public actor ThemeLibrary {
         try save(theme)
         return theme
     }
-    private func install(_ source: ThemeImportSource) async throws -> ImportedTheme {
+    private func install(_ source: ThemeImportSource, reuseUnchanged: Bool = false) async throws -> ImportedTheme {
         let id = source.id
         guard activeImports.insert(id).inserted else { throw ThemeError.message("This theme is already being downloaded.") }
         defer { activeImports.remove(id) }
         let commitData = try await fetch(apiURL(source, "commits", source.reference ?? "HEAD"), 2_000_000)
         let commit = try JSONDecoder().decode(GitCommit.self, from: commitData)
         guard commit.sha.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil else { throw ThemeError.message("GitHub returned an invalid revision.") }
+        try Task.checkCancellation()
+        // Read again after the network call: a selection may have changed while suspended.
+        if reuseUnchanged, let current = try read(id), current.revision == commit.sha,
+           hasLocalFiles(current) {
+            return current
+        }
         var treeURL = URLComponents(url: apiURL(source, "git", "trees", commit.sha), resolvingAgainstBaseURL: false)!
         treeURL.queryItems = [URLQueryItem(name: "recursive", value: "1")]
         let listing = try JSONDecoder().decode(GitTree.self, from: await fetch(treeURL.url!, 12_000_000))
@@ -256,8 +263,7 @@ public actor ThemeLibrary {
         let entries = listing.tree.filter { $0.path.hasPrefix(prefix) }.map { entry in
             GitEntry(path: String(entry.path.dropFirst(prefix.count)), mode: entry.mode, type: entry.type, size: entry.size)
         }
-        let paletteNames = ["colors.toml", "alacritty.toml", "ghostty.conf"]
-        guard let palette = paletteNames.compactMap({ name in entries.first { $0.path == name } }).first else { throw ThemeError.message("No palette found at that location. For a repository containing several themes, paste its GitHub /tree/branch/theme-folder URL.") }
+        guard let palette = Self.paletteNames.compactMap({ name in entries.first { $0.path == name } }).first else { throw ThemeError.message("No palette found at that location. For a repository containing several themes, paste its GitHub /tree/branch/theme-folder URL.") }
         try validateEntry(palette, maxSize: 256_000)
         var imageEntries = entries.filter { $0.type == "blob" && ($0.path.hasPrefix("backgrounds/") || $0.path.hasPrefix("wallpapers/")) && ["png", "jpg", "jpeg", "webp", "heic", "tiff", "tif", "gif"].contains(URL(fileURLWithPath: $0.path).pathExtension.lowercased()) }
         imageEntries.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
@@ -304,6 +310,16 @@ public actor ThemeLibrary {
         do { try save(result) } catch { try? FileManager.default.removeItem(at: final); throw error }
         // Previous versions remain valid for desktops currently using an older image path.
         return result
+    }
+    private func hasLocalFiles(_ theme: ImportedTheme) -> Bool {
+        let folder = directory.appendingPathComponent(theme.id).appendingPathComponent(theme.version)
+        func present(_ path: String) -> Bool {
+            let url = folder.appendingPathComponent(path)
+            let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            return info?.isRegularFile == true && (info?.fileSize ?? 0) > 0
+        }
+        return Self.paletteNames.contains(where: present)
+            && theme.wallpapers.allSatisfy { present($0.relativePath) }
     }
     private func read(_ id: String) throws -> ImportedTheme? {
         guard validImportID(id) else { throw ThemeError.message("Invalid imported theme identifier.") }

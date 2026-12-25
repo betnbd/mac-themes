@@ -159,8 +159,9 @@ personal additions and removals survive theme updates.
 
 **Import Omarchy theme…** accepts a public GitHub repository URL or an Omarchy
 install command. Imports read palette data and images without executing scripts.
-Downloads happen only when importing or updating a theme. See
-[import formats and limits](docs/IMPORTS.md).
+Update checks reuse the installed theme when its GitHub commit is unchanged
+and its palette and wallpapers are present. Import the same URL again to force
+a fresh download. See [import formats and limits](docs/IMPORTS.md).
 
 ## Restore and storage
 

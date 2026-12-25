@@ -72,26 +72,23 @@ final class ThemeStore: ObservableObject {
     var themes: [Theme] { Theme.bundled + imported.map(\.theme) }
     var selectedImport: ImportedTheme? { imported.first { $0.id == selected.id } }
     var libraryURL: URL { root.appendingPathComponent("Themes") }
-    var wallpapers: [WallpaperChoice] { wallpapers(for: selected) }
-    private func wallpapers(for theme: Theme) -> [WallpaperChoice] {
+    var wallpapers: [WallpaperChoice] {
         let base: [WallpaperChoice]
-        if let item = imported.first(where: { $0.id == theme.id }) {
+        if let item = selectedImport {
             base = item.wallpapers.compactMap { wallpaper in
                 guard let url = item.wallpaperURL(wallpaper, in: libraryURL) else { return nil }
                 return WallpaperChoice(id: wallpaper.relativePath, name: wallpaper.name, url: url)
             }
-        } else { base = WallpaperCatalog.bundled(for: theme) }
-        return WallpaperLibrary.choices(base, themeID: theme.id, root: root, snapshot: wallpaperSnapshot)
+        } else { base = WallpaperCatalog.bundled(for: selected) }
+        return WallpaperLibrary.choices(base, themeID: selected.id, root: root, snapshot: wallpaperSnapshot)
     }
-    var selectedWallpaper: WallpaperChoice? {
-        selectedWallpaper(for: selected)
-    }
-    private func selectedWallpaper(for theme: Theme) -> WallpaperChoice? {
-        let item = imported.first { $0.id == theme.id }
-        if item != nil, item?.selectedWallpaper == nil, wallpaperIDs[theme.id] == nil, previewWallpaperIDs[theme.id] == nil { return nil }
-        let savedID = wallpaperIDs[theme.id] ?? item?.selectedWallpaper
-        let id = previewOnly ? previewWallpaperIDs[theme.id] ?? savedID : savedID
-        let choices = wallpapers(for: theme)
+    var selectedWallpaper: WallpaperChoice? { selectedWallpaper(in: wallpapers) }
+    func selectedWallpaper(in choices: [WallpaperChoice]) -> WallpaperChoice? {
+        let item = selectedImport
+        let savedID = wallpaperIDs[selected.id] ?? item?.selectedWallpaper
+        let previewID = previewWallpaperIDs[selected.id]
+        if item != nil, savedID == nil, previewID == nil { return nil }
+        let id = previewOnly ? previewID ?? savedID : savedID
         return choices.first { $0.id == id } ?? choices.first
     }
     var canApply: Bool { !editingWallpapers && !importing && !restoring && (demo || (integrations != nil && coordinator != nil)) }
@@ -420,7 +417,7 @@ final class ThemeStore: ObservableObject {
             for item in items {
                 do {
                     let updated = try await library.update(item)
-                    if updated.id == selected.id { changedCurrent = updated.theme }
+                    if updated.id == selected.id, updated.version != item.version { changedCurrent = updated.theme }
                 } catch { failures.append("\(item.theme.name): \(error.localizedDescription)") }
             }
             do { imported = try await library.installedThemes() } catch { failures.append(error.localizedDescription) }
