@@ -40,6 +40,9 @@ struct LauncherMenu: View {
     private let applications: [Integration] = [.ghostty, .neovim, .btop, .obsidian, .brave, .chatgpt]
 
     var body: some View {
+        // Resolve the wallpaper directory once for the preview, grid and overflow menu.
+        let wallpapers = store.wallpapers
+        let selectedWallpaper = store.selectedWallpaper(in: wallpapers)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("Mac Themes", systemImage: "paintpalette.fill")
@@ -57,7 +60,7 @@ struct LauncherMenu: View {
             ThemeSelector(store: store, disclosure: disclosure)
 
             ZStack(alignment: .bottomLeading) {
-                WallpaperThumbnail(url: store.selectedWallpaper?.url, maxPixelSize: 760)
+                WallpaperThumbnail(url: selectedWallpaper?.url, maxPixelSize: 760)
                     .frame(height: 136).clipped()
                 LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
                 HStack(alignment: .bottom) {
@@ -101,51 +104,52 @@ struct LauncherMenu: View {
                         if let wallpaper = store.selectedWallpaper { store.removeWallpaper(wallpaper) }
                     } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless)
-                        .disabled(!store.canEditWallpapers || store.selectedWallpaper == nil)
+                        .disabled(!store.canEditWallpapers || selectedWallpaper == nil)
                         .accessibilityLabel("Remove selected wallpaper")
                         .help("Remove the selected wallpaper from this theme; keep its original file")
                 }
-                if store.wallpapers.isEmpty {
+                if wallpapers.isEmpty {
                     Text("Drop images here or choose Add…")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                    ForEach(store.wallpapers.prefix(8)) { wallpaper in
+                    ForEach(wallpapers.prefix(8)) { wallpaper in
+                        let isSelected = wallpaper.id == selectedWallpaper?.id
                         Button { store.selectWallpaper(wallpaper) } label: {
                             WallpaperThumbnail(url: wallpaper.url, maxPixelSize: 180)
                                 .frame(height: 38).clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 5))
                                 .overlay(alignment: .bottomTrailing) {
-                                    if wallpaper.id == store.selectedWallpaper?.id {
+                                    if isSelected {
                                         Image(systemName: "checkmark.circle.fill")
                                             .font(.system(size: 12)).foregroundStyle(.white, accent)
                                             .padding(4)
                                     }
                                 }
                                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(
-                                    wallpaper.id == store.selectedWallpaper?.id ? accent : .white.opacity(0.12),
-                                    lineWidth: wallpaper.id == store.selectedWallpaper?.id ? 2 : 0.5))
+                                    isSelected ? accent : .white.opacity(0.12),
+                                    lineWidth: isSelected ? 2 : 0.5))
                         }.buttonStyle(.plain).disabled(!store.canEditWallpapers)
                             .contextMenu {
                                 Button("Remove from theme", role: .destructive) { store.removeWallpaper(wallpaper) }
                             }
                             .help(wallpaper.displayName)
                             .accessibilityLabel("Wallpaper: \(wallpaper.displayName)")
-                            .accessibilityAddTraits(wallpaper.id == store.selectedWallpaper?.id ? .isSelected : [])
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
-                if store.wallpapers.count > 8 {
+                if wallpapers.count > 8 {
                     Menu("More wallpapers") {
-                        ForEach(store.wallpapers.dropFirst(8)) { wallpaper in
+                        ForEach(wallpapers.dropFirst(8)) { wallpaper in
                             Button(wallpaper.displayName) { store.selectWallpaper(wallpaper) }
                         }
                     }.font(.caption).disabled(!store.canEditWallpapers)
                 }
                 HStack {
                     if store.editingWallpapers { ProgressView().controlSize(.mini) }
-                    Text(store.selectedWallpaper?.displayName ?? "Drop images here to add wallpapers")
+                    Text(selectedWallpaper?.displayName ?? "Drop images here to add wallpapers")
                         .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     if store.hasRemovedWallpapers {

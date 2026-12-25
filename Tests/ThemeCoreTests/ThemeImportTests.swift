@@ -93,6 +93,7 @@ import Testing
 }
 
 private actor ImportFixture {
+    private(set) var requests: [URL] = []
     var revision = String(repeating: "a", count: 40)
     var breakImage = false
     var unsafePath: String?
@@ -102,6 +103,7 @@ private actor ImportFixture {
     func advance() { revision = String(repeating: "b", count: 40) }
     func setUnsafe(path: String? = nil, mode: String = "100644") { unsafePath = path; self.mode = mode }
     func fetch(_ url: URL, limit: Int) throws -> Data {
+        requests.append(url)
         if url.path.contains("/commits/") { return try JSONSerialization.data(withJSONObject: ["sha": revision]) }
         if url.path.contains("/git/trees/") {
             let tree: [[String: Any]] = [
@@ -116,6 +118,32 @@ private actor ImportFixture {
         if breakImage { throw ThemeError.message("Simulated connection interruption") }
         return image
     }
+}
+
+@Test func unchangedUpdateOnlyChecksCommitAndRepairsMissingFiles() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = ImportFixture()
+    let library = ThemeLibrary(directory: root, fetch: { try await fixture.fetch($0, limit: $1) })
+    let address = "https://github.com/example/unchanged-theme"
+    let original = try await library.importTheme(address)
+    let selected = try await library.selectWallpaper("backgrounds/2-second.png", themeID: original.id)
+    let initialCount = await fixture.requests.count
+    let unchanged = try await library.update(original)
+    #expect(unchanged == selected)
+    let requests = await fixture.requests
+    #expect(requests.count == initialCount + 1)
+    #expect(requests.last?.path.hasSuffix("/commits/HEAD") == true)
+    let folder = root.appendingPathComponent(original.id)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("version-") } == [original.version])
+
+    try FileManager.default.removeItem(at: #require(original.selectedWallpaperURL(in: root)))
+    let repaired = try await library.update(unchanged)
+    #expect(repaired.version != original.version)
+    #expect(repaired.selectedWallpaper == selected.selectedWallpaper)
+    #expect(FileManager.default.fileExists(atPath: try #require(repaired.selectedWallpaperURL(in: root)).path))
+    let reimported = try await library.importTheme(address)
+    #expect(reimported.version != repaired.version)
 }
 
 @Test func importsAndUpdatesAtomicallyWithWallpaperSelection() async throws {
@@ -163,11 +191,17 @@ private actor ImportFixture {
 
 private actor ImportBoundaryFixture {
     var scenario = "valid"
+    private var revision = String(repeating: "c", count: 40)
     private var imagePaused = false
     private var imageReady: CheckedContinuation<Void, Never>?
     private var imageRelease: CheckedContinuation<Void, Never>?
     let image = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
-    func setScenario(_ value: String) { scenario = value; imagePaused = false }
+    func setScenario(_ value: String) {
+        // Exercise the full update path with a different upstream commit.
+        revision = String(repeating: "d", count: 40)
+        scenario = value
+        imagePaused = false
+    }
     func waitForImage() async {
         if imagePaused { return }
         await withCheckedContinuation { imageReady = $0 }
@@ -175,7 +209,7 @@ private actor ImportBoundaryFixture {
     func releaseImage() { imageRelease?.resume(); imageRelease = nil }
     func fetch(_ url: URL, limit: Int) async throws -> Data {
         if url.path.contains("/commits/") {
-            return try JSONSerialization.data(withJSONObject: ["sha": scenario == "invalid-revision" ? "../escape" : String(repeating: "c", count: 40)])
+            return try JSONSerialization.data(withJSONObject: ["sha": scenario == "invalid-revision" ? "../escape" : revision])
         }
         if url.path.contains("/git/trees/") {
             var tree: [[String: Any]] = [
